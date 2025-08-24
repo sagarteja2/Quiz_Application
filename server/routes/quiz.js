@@ -58,7 +58,8 @@ router.post('/generate', auth, async (req, res) => {
       headers: {
         'Authorization': `Bearer ${process.env.OPENAI_API_KEY}`,
         'Content-Type': 'application/json'
-      }
+      },
+      timeout: 25000 // 25 seconds timeout
     });
 
     let questions;
@@ -104,6 +105,7 @@ router.post('/generate', auth, async (req, res) => {
   } catch (error) {
     console.error('Quiz generation error:', error);
     
+    // Handle specific error types with appropriate status codes and messages
     if (error.response?.status === 401) {
       return res.status(500).json({
         success: false,
@@ -114,13 +116,40 @@ router.post('/generate', auth, async (req, res) => {
     if (error.response?.status === 429) {
       return res.status(429).json({
         success: false,
-        message: 'Rate limit exceeded. Please try again later.'
+        message: 'Rate limit exceeded. Please try again later.',
+        error: 'RATE_LIMIT_EXCEEDED'
       });
     }
 
+    if (error.response?.status === 503 || error.response?.status === 502) {
+      return res.status(503).json({
+        success: false,
+        message: 'AI service is temporarily unavailable. Please try again later.',
+        error: 'SERVICE_UNAVAILABLE'
+      });
+    }
+
+    if (error.code === 'ECONNABORTED' || error.code === 'TIMEOUT') {
+      return res.status(504).json({
+        success: false,
+        message: 'Request timeout. The AI service is taking too long to respond.',
+        error: 'TIMEOUT'
+      });
+    }
+
+    if (error.response?.status >= 500) {
+      return res.status(503).json({
+        success: false,
+        message: 'AI service is experiencing issues. Please try again later.',
+        error: 'SERVER_ERROR'
+      });
+    }
+
+    // For unexpected errors
     res.status(500).json({
       success: false,
-      message: 'Failed to generate questions. Please try again.'
+      message: 'Failed to generate questions. Please try again.',
+      error: 'UNKNOWN_ERROR'
     });
   }
 });
@@ -130,7 +159,7 @@ router.post('/generate', auth, async (req, res) => {
 // @access  Private
 router.post('/submit', auth, async (req, res) => {
   try {
-    const { topic, questions, userAnswers, timeTaken = 0 } = req.body;
+    const { topic, questions, userAnswers, timeTaken = 0, fallback = false } = req.body;
 
     if (!topic || !questions || !userAnswers) {
       return res.status(400).json({
@@ -168,7 +197,9 @@ router.post('/submit', auth, async (req, res) => {
       score,
       totalQuestions: questions.length,
       timeTaken,
-      questions: questionsWithResults
+      questions: questionsWithResults,
+      // Add a flag to indicate if fallback questions were used
+      generatedOffline: fallback || false
     });
 
     await quizHistory.save();
@@ -182,7 +213,8 @@ router.post('/submit', auth, async (req, res) => {
         totalQuestions: questions.length,
         percentage: quizHistory.percentage,
         timeTaken,
-        topic
+        topic,
+        generatedOffline: fallback || false
       }
     });
 
